@@ -98,9 +98,10 @@ async function run() {
 }
 
 async function getChangedFiles(baseRef: string, headRef: string): Promise<string[]> {
-  const { execSync } = await import('child_process');
+  const { execFileSync } = await import('child_process');
   try {
-    const output = execSync(`git diff --name-only ${baseRef} ${headRef}`, {
+    // Refs go to git as arguments, never through a shell.
+    const output = execFileSync('git', ['diff', '--name-only', baseRef, headRef], {
       cwd: process.env.GITHUB_WORKSPACE || process.cwd(),
       encoding: 'utf-8',
     });

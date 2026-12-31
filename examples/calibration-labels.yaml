@@ -1,9 +1,16 @@
-- promptName: "Code Review Summary"
-  caseName: "Simple feature addition"
-  output: ""
-  label: "good"
+# Human labels for checking the pairwise judge (see README, "Judge calibration").
+#
+# Each label names one output by its exact text, copied from a run's report.
+#   good: the judge should prefer this output over the other version's
+#   bad:  the judge should prefer the other version's output
+# A label only counts when its text matches the base or head output of the
+# current run, and labels where the judge called a tie are reported as
+# inconclusive, so agreement is never inflated by stale labels or ties.
+#
+# Example:
+# - promptName: "Code Review Summary"
+#   caseName: "Breaking change"
+#   output: "This PR wraps the API response in a `payload` property ..."
+#   label: good
 
-- promptName: "Code Review Summary"
-  caseName: "Breaking change"
-  output: ""
-  label: "good"
+[]

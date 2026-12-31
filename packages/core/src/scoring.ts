@@ -97,31 +97,47 @@ export function computeContextFreeScore(
   };
 }
 
-export async function runPairwiseJudge(
-  provider: Provider,
+/**
+ * The prompt text each version was generated from. A plain string means both
+ * versions share one prompt (for example when only the test set changed).
+ */
+export type JudgePrompts = string | { base: string; head: string };
+
+export function buildJudgePrompt(
   rubric: string,
-  promptText: string,
+  promptA: string,
+  promptB: string,
   input: Record<string, any>,
-  baseOutput: string,
-  headOutput: string,
-  judgeModel: string = DEFAULT_JUDGE_MODEL
-): Promise<JudgeResult> {
-  const judgePrompt = `You are evaluating two versions of an LLM prompt output. Your task is to determine which version is better or if they are equal.
+  outputA: string,
+  outputB: string
+): string {
+  const promptSection =
+    promptA === promptB
+      ? `PROMPT (same for both versions):
+${promptA}`
+      : `PROMPT USED FOR VERSION A:
+${promptA}
+
+PROMPT USED FOR VERSION B:
+${promptB}
+
+The two versions were produced by different prompts. Judge both outputs against the RUBRIC. Do not penalize an output for ignoring an instruction that appears only in the other version's prompt.`;
+
+  return `You are evaluating two versions of an LLM prompt output. Your task is to determine which version is better or if they are equal.
 
 RUBRIC:
 ${rubric}
 
-PROMPT BEING EVALUATED:
-${promptText}
+${promptSection}
 
 INPUT:
 ${JSON.stringify(input, null, 2)}
 
 VERSION A OUTPUT:
-${baseOutput}
+${outputA}
 
 VERSION B OUTPUT:
-${headOutput}
+${outputB}
 
 Compare the two outputs based on the rubric. Consider:
 - Correctness and accuracy
@@ -135,6 +151,31 @@ Respond in JSON format:
   "reasoning": "Brief explanation of your decision",
   "confidence": 0.0-1.0
 }`;
+}
+
+/**
+ * One judge call. Version A is shown first, version B second.
+ * `prompts.base` belongs to `baseOutput` (shown as A) and `prompts.head` to
+ * `headOutput` (shown as B).
+ */
+export async function runPairwiseJudge(
+  provider: Provider,
+  rubric: string,
+  prompts: JudgePrompts,
+  input: Record<string, any>,
+  baseOutput: string,
+  headOutput: string,
+  judgeModel: string = DEFAULT_JUDGE_MODEL
+): Promise<JudgeResult> {
+  const { base: promptA, head: promptB } = normalizePrompts(prompts);
+  const judgePrompt = buildJudgePrompt(
+    rubric,
+    promptA,
+    promptB,
+    input,
+    baseOutput,
+    headOutput
+  );
 
   try {
     const response = await provider.call({
@@ -159,28 +200,36 @@ Respond in JSON format:
   }
 }
 
+function normalizePrompts(prompts: JudgePrompts): { base: string; head: string } {
+  return typeof prompts === 'string' ? { base: prompts, head: prompts } : prompts;
+}
+
 export async function runBidirectionalJudge(
   provider: Provider,
   rubric: string,
-  promptText: string,
+  prompts: JudgePrompts,
   input: Record<string, any>,
   baseOutput: string,
   headOutput: string,
   judgeModel: string = DEFAULT_JUDGE_MODEL
 ): Promise<JudgeResult> {
+  const { base: basePrompt, head: headPrompt } = normalizePrompts(prompts);
+
+  // Order 1: base as A, head as B. Each output keeps its own prompt.
   const judge1 = await runPairwiseJudge(
     provider,
     rubric,
-    promptText,
+    { base: basePrompt, head: headPrompt },
     input,
     baseOutput,
     headOutput,
     judgeModel
   );
+  // Order 2: head as A, base as B. The prompts swap with their outputs.
   const judge2 = await runPairwiseJudge(
     provider,
     rubric,
-    promptText,
+    { base: headPrompt, head: basePrompt },
     input,
     headOutput,
     baseOutput,

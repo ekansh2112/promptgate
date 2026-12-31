@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
+  buildJudgePrompt,
   computeContextFreeScore,
   parseJudgeResponse,
   runBidirectionalJudge,
@@ -202,6 +203,46 @@ describe('runBidirectionalJudge', () => {
     expect(result.reasoning).toMatch(/inconclusive \(judge error\)/);
     expect(result.reasoning).toContain('UNAVAILABLE');
     expect(result.reasoning).not.toMatch(/position bias detected/);
+  });
+});
+
+describe('judge prompts', () => {
+  it('shows each output with the prompt that produced it, in both orders', async () => {
+    const prompts: string[] = [];
+    const mockProvider: Provider = {
+      name: 'mock',
+      call: vi.fn().mockImplementation(async ({ prompt }) => {
+        prompts.push(prompt);
+        return {
+          content: JSON.stringify({ preferred: 'tie', reasoning: '', confidence: 0.5 }),
+          latencyMs: 1,
+          cost: 0,
+        };
+      }),
+      estimateCost: () => 0,
+    };
+
+    await runBidirectionalJudge(
+      mockProvider,
+      'rubric',
+      { base: 'BASE PROMPT', head: 'HEAD PROMPT' },
+      {},
+      'base output',
+      'head output'
+    );
+
+    expect(prompts).toHaveLength(2);
+    const [first, second] = prompts;
+    expect(first).toMatch(/VERSION A:\nBASE PROMPT[\s\S]*VERSION B:\nHEAD PROMPT/);
+    expect(first).toMatch(/VERSION A OUTPUT:\nbase output[\s\S]*VERSION B OUTPUT:\nhead output/);
+    expect(second).toMatch(/VERSION A:\nHEAD PROMPT[\s\S]*VERSION B:\nBASE PROMPT/);
+    expect(second).toMatch(/VERSION A OUTPUT:\nhead output[\s\S]*VERSION B OUTPUT:\nbase output/);
+  });
+
+  it('shows one prompt when both versions share it', () => {
+    const prompt = buildJudgePrompt('rubric', 'SAME', 'SAME', {}, 'a', 'b');
+    expect(prompt).toContain('PROMPT (same for both versions):\nSAME');
+    expect(prompt).not.toContain('PROMPT USED FOR VERSION A');
   });
 });
 

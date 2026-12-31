@@ -12,6 +12,8 @@ function prompt(cases: PromptResult['caseResults']): PromptResult {
     failedCases: cases.length,
     criticalFailures: 0,
     flakyCount: 0,
+    judgedCases: 0,
+    judgeRegressions: 0,
     basePassRate: 0,
     headPassRate: 0,
     passRateDelta: 0,

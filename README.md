@@ -30,6 +30,8 @@ PromptGate solves this by automating prompt evaluation in CI with:
 
 Posted by the GitHub Action: https://github.com/ekansh2112/promptgate/pull/2#issuecomment-6427269098
 
+> This comment predates the scoring fixes described under "How Scoring Works": at the time the judge saw only the head prompt for both outputs, a judge-preferred base did not fail the check, and calibration counted ties as agreement.
+
 This PR deliberately shortened `examples/prompts/code-review.txt` so the junior head prompt differs from the expert base. Dogfood uploaded the run to the live API (`✓ Results uploaded`). Latest scored run: [40414507906](https://github.com/ekansh2112/promptgate/actions/runs/40414507906) (also [dashboard run 3](https://promptgate-dashboard.pages.dev/repos/ekansh2112/promptgate/runs/3)).
 
 ```markdown
@@ -226,7 +228,8 @@ prompts:
 scoring:
   runs: 1                       # How many times to run each test (for flakiness)
   passRateThreshold: 0.1        # Max allowed pass rate drop (0.1 = 10%)
-  enableCache: true             # Cache LLM responses by hash
+  judgeRegressionThreshold: 0.1 # Max share of judged cases where the judge prefers base
+  enableCache: true             # Cache LLM responses by hash (repeat runs always skip it)
   judgeModel: gemini-3.5-flash  # Pairwise judge (override with action input `judge-model`)
 ```
 
@@ -261,23 +264,27 @@ This bidirectional approach cancels position bias (LLMs often prefer the first o
 
 Judge prompt includes:
 - Your rubric
-- The prompt being evaluated
+- The prompt each output came from (base output with the base prompt, head output with the head prompt), so neither version is marked down for an instruction that only the other prompt has
 - Test case inputs
 - Both outputs to compare
 
+A case counts as a **judge regression** only when both orders agree that base is better. Ties and judge errors never count.
+
 ### 4️⃣ Flakiness Detection
 Each test runs **N times** (default 1):
+- Runs after the first skip the response cache (locally and in hosted mode), so each run is a fresh model call
 - If outputs differ across runs → **flaky** 🎲
 - High flakiness = unreliable prompt (temperature too high, underspecified task)
 - Reported separately so you can investigate
 
 ### Pass/Fail Logic
 A prompt **fails** if:
-- Any **critical** test case regresses (head worse than base)
+- Any **critical** test case regresses: head errors, fails an assertion, or the judge prefers base
 - Pass rate drops more than `passRateThreshold` (default 10%)
+- The judge prefers base on more than `judgeRegressionThreshold` of judged cases (default 10%)
 
 ### Judge Calibration
-You can label outputs as "good" or "bad" (via dashboard or YAML file). PromptGate reports **judge vs human agreement** as a percentage. Use this to:
+You can label outputs as "good" or "bad" in `calibration-labels.yaml`, next to your config. Each label names one output by its exact text: "good" means the judge should prefer it over the other version, "bad" means it should prefer the other one. PromptGate reports **judge vs human agreement** as a percentage. A label counts only when its text matches the base or head output of the current run, and cases the judge called a tie are reported as inconclusive instead of agreement. Use this to:
 - Detect when the judge is unreliable
 - Improve your rubric
 - Track evaluation quality over time

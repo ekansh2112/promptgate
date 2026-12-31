@@ -12,6 +12,8 @@ export interface ModelCall {
   systemPrompt?: string;
   temperature?: number;
   maxTokens?: number;
+  /** Ask the provider (and any proxy cache in front of it) for a fresh answer. */
+  skipCache?: boolean;
 }
 
 export interface Provider {
@@ -79,6 +81,10 @@ export interface PromptResult {
   failedCases: number;
   criticalFailures: number;
   flakyCount: number;
+  /** Cases the judge scored without an error. */
+  judgedCases: number;
+  /** Judged cases where both judge orders preferred base over head. */
+  judgeRegressions: number;
   basePassRate: number;
   headPassRate: number;
   passRateDelta: number;
@@ -99,6 +105,8 @@ export interface EvalReport {
   totalCost: number;
   calibrationAgreement?: number;
   calibrationSampleSize?: number;
+  /** Labeled cases left out of calibration because the judge called a tie. */
+  calibrationInconclusive?: number;
   evaluationError?: string;
 }
 

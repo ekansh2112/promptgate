@@ -25,50 +25,80 @@ export async function loadCalibrationLabels(
   }
 }
 
+export interface JudgedCase {
+  promptName: string;
+  caseName: string;
+  baseOutput: string;
+  headOutput: string;
+  judgePreferred: 'base' | 'head' | 'tie';
+}
+
+export interface JudgeAgreement {
+  /** Share of compared labels where the judge agreed with the human, 0-100. */
+  agreementPercentage: number;
+  /** Labels the judge could be compared on. */
+  totalCases: number;
+  /** Matched labels left out because the judge called a tie. */
+  inconclusive: number;
+}
+
+const normalize = (text: string) => text.trim();
+
+/**
+ * Compares the pairwise judge with human labels.
+ *
+ * A label names one output, by its exact text, for a prompt and case. "good"
+ * means the judge should prefer that output over the other version's; "bad"
+ * means it should prefer the other one. A label only counts when its text
+ * matches the base or head output of this run, so a label written for an
+ * older output never counts. Ties carry no preference, so they are reported
+ * as inconclusive instead of being counted as agreement.
+ */
 export function calculateJudgeAgreement(
   labels: CalibrationLabel[],
-  judgeResults: Array<{
-    caseName: string;
-    promptName: string;
-    output: string;
-    judgePreferred: 'base' | 'head' | 'tie';
-    isHead: boolean;
-  }>
-): { agreementPercentage: number; totalCases: number } {
-  if (labels.length === 0 || judgeResults.length === 0) {
-    return { agreementPercentage: 0, totalCases: 0 };
-  }
-
+  judgedCases: JudgedCase[]
+): JudgeAgreement {
   let agreements = 0;
   let comparisons = 0;
+  let inconclusive = 0;
 
-  for (const result of judgeResults) {
-    const label = labels.find(
-      (l) =>
-        l.promptName === result.promptName &&
-        l.caseName === result.caseName
+  for (const label of labels) {
+    const labeled = normalize(label.output);
+    if (!labeled) continue;
+
+    const match = judgedCases.find(
+      (c) =>
+        c.promptName === label.promptName &&
+        c.caseName === label.caseName &&
+        (normalize(c.headOutput) === labeled ||
+          normalize(c.baseOutput) === labeled)
     );
+    if (!match) continue;
 
-    if (!label) continue;
+    if (match.judgePreferred === 'tie') {
+      inconclusive++;
+      continue;
+    }
+
+    // If base and head are identical the label can't tell them apart.
+    if (normalize(match.baseOutput) === normalize(match.headOutput)) {
+      inconclusive++;
+      continue;
+    }
+
+    const labeledSide = normalize(match.headOutput) === labeled ? 'head' : 'base';
+    const judgeSaysGood = match.judgePreferred === labeledSide;
+    const humanSaysGood = label.label === 'good';
 
     comparisons++;
-
-    const humanSaysGood = label.label === 'good';
-    const judgeSaysGood =
-      (result.isHead && result.judgePreferred === 'head') ||
-      (!result.isHead && result.judgePreferred === 'base') ||
-      result.judgePreferred === 'tie';
-
-    if (humanSaysGood === judgeSaysGood) {
+    if (judgeSaysGood === humanSaysGood) {
       agreements++;
     }
   }
 
-  if (comparisons === 0) {
-    return { agreementPercentage: 0, totalCases: 0 };
-  }
   return {
-    agreementPercentage: (agreements / comparisons) * 100,
+    agreementPercentage: comparisons === 0 ? 0 : (agreements / comparisons) * 100,
     totalCases: comparisons,
+    inconclusive,
   };
 }

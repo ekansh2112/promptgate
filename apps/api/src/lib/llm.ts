@@ -102,9 +102,12 @@ export function estimateCost(
 export async function hashRequest(
   model: string,
   prompt: string,
-  systemPrompt?: string
+  systemPrompt?: string,
+  temperature?: number,
+  maxTokens?: number
 ): Promise<string> {
-  const data = JSON.stringify({ model, prompt, systemPrompt });
+  // Temperature and token limit change the answer, so they are part of the key.
+  const data = JSON.stringify({ model, prompt, systemPrompt, temperature, maxTokens });
   const encoder = new TextEncoder();
   const hash = await crypto.subtle.digest('SHA-256', encoder.encode(data));
   return Array.from(new Uint8Array(hash))
