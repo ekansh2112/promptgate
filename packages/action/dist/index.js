@@ -113348,7 +113348,7 @@ var require_commonjs19 = __commonJS({
     var TYPEMASK = 1023;
     var entToType = (s) => s.isFile() ? IFREG : s.isDirectory() ? IFDIR : s.isSymbolicLink() ? IFLNK : s.isCharacterDevice() ? IFCHR : s.isBlockDevice() ? IFBLK : s.isSocket() ? IFSOCK : s.isFIFO() ? IFIFO : UNKNOWN;
     var normalizeCache = /* @__PURE__ */ new Map();
-    var normalize = (s) => {
+    var normalize2 = (s) => {
       const c = normalizeCache.get(s);
       if (c)
         return c;
@@ -113361,7 +113361,7 @@ var require_commonjs19 = __commonJS({
       const c = normalizeNocaseCache.get(s);
       if (c)
         return c;
-      const n = normalize(s.toLowerCase());
+      const n = normalize2(s.toLowerCase());
       normalizeNocaseCache.set(s, n);
       return n;
     };
@@ -113530,7 +113530,7 @@ var require_commonjs19 = __commonJS({
        */
       constructor(name, type = UNKNOWN, root, roots, nocase, children, opts) {
         this.name = name;
-        this.#matchName = nocase ? normalizeNocase(name) : normalize(name);
+        this.#matchName = nocase ? normalizeNocase(name) : normalize2(name);
         this.#type = type & TYPEMASK;
         this.nocase = nocase;
         this.roots = roots;
@@ -113623,7 +113623,7 @@ var require_commonjs19 = __commonJS({
           return this.parent || this;
         }
         const children = this.children();
-        const name = this.nocase ? normalizeNocase(pathPart) : normalize(pathPart);
+        const name = this.nocase ? normalizeNocase(pathPart) : normalize2(pathPart);
         for (const p of children) {
           if (p.#matchName === name) {
             return p;
@@ -113868,7 +113868,7 @@ var require_commonjs19 = __commonJS({
        * directly.
        */
       isNamed(n) {
-        return !this.nocase ? this.#matchName === normalize(n) : this.#matchName === normalizeNocase(n);
+        return !this.nocase ? this.#matchName === normalize2(n) : this.#matchName === normalizeNocase(n);
       }
       /**
        * Return the Path object corresponding to the target of a symbolic link.
@@ -114007,7 +114007,7 @@ var require_commonjs19 = __commonJS({
       #readdirMaybePromoteChild(e, c) {
         for (let p = c.provisional; p < c.length; p++) {
           const pchild = c[p];
-          const name = this.nocase ? normalizeNocase(e.name) : normalize(e.name);
+          const name = this.nocase ? normalizeNocase(e.name) : normalize2(e.name);
           if (name !== pchild.#matchName) {
             continue;
           }
@@ -122021,7 +122021,7 @@ var require_tr46 = __commonJS({
       TRANSITIONAL: 0,
       NONTRANSITIONAL: 1
     };
-    function normalize(str) {
+    function normalize2(str) {
       return str.split("\0").map(function(s) {
         return s.normalize("NFC");
       }).join("\0");
@@ -122101,7 +122101,7 @@ var require_tr46 = __commonJS({
         processing_option = PROCESSING_OPTIONS.NONTRANSITIONAL;
       }
       var error = false;
-      if (normalize(label) !== label || label[3] === "-" && label[4] === "-" || label[0] === "-" || label[label.length - 1] === "-" || label.indexOf(".") !== -1 || label.search(combiningMarksRegex) === 0) {
+      if (normalize2(label) !== label || label[3] === "-" && label[4] === "-" || label[0] === "-" || label[label.length - 1] === "-" || label.indexOf(".") !== -1 || label.search(combiningMarksRegex) === 0) {
         error = true;
       }
       var len = countSymbols(label);
@@ -122119,7 +122119,7 @@ var require_tr46 = __commonJS({
     }
     function processing(domain_name, useSTD3, processing_option) {
       var result = mapChars(domain_name, useSTD3, processing_option);
-      result.string = normalize(result.string);
+      result.string = normalize2(result.string);
       var labels = result.string.split(".");
       for (var i = 0; i < labels.length; ++i) {
         try {
@@ -148396,6 +148396,7 @@ var import_yaml = __toESM(require_dist5());
 var import_yaml2 = __toESM(require_dist5());
 import fs2 from "fs/promises";
 import path from "path";
+import { execFileSync } from "child_process";
 import crypto from "crypto";
 import fs from "fs/promises";
 var DEFAULT_TARGET_MODEL = "gemini-3.5-flash-lite";
@@ -148455,6 +148456,8 @@ var PromptGateConfigSchema = external_exports.object({
   scoring: external_exports.object({
     runs: external_exports.number().positive().default(1),
     passRateThreshold: external_exports.number().min(0).max(1).default(0.1),
+    // Max share of judged cases where the judge prefers base (0.1 = 10%).
+    judgeRegressionThreshold: external_exports.number().min(0).max(1).default(0.1),
     enableCache: external_exports.boolean().default(true),
     judgeModel: external_exports.string().default(DEFAULT_JUDGE_MODEL)
   }).default({}),
@@ -148692,23 +148695,30 @@ function computeContextFreeScore(response) {
     cost: response.cost
   };
 }
-async function runPairwiseJudge(provider, rubric, promptText, input, baseOutput, headOutput, judgeModel = DEFAULT_JUDGE_MODEL) {
-  const judgePrompt = `You are evaluating two versions of an LLM prompt output. Your task is to determine which version is better or if they are equal.
+function buildJudgePrompt(rubric, promptA, promptB, input, outputA, outputB) {
+  const promptSection = promptA === promptB ? `PROMPT (same for both versions):
+${promptA}` : `PROMPT USED FOR VERSION A:
+${promptA}
+
+PROMPT USED FOR VERSION B:
+${promptB}
+
+The two versions were produced by different prompts. Judge both outputs against the RUBRIC. Do not penalize an output for ignoring an instruction that appears only in the other version's prompt.`;
+  return `You are evaluating two versions of an LLM prompt output. Your task is to determine which version is better or if they are equal.
 
 RUBRIC:
 ${rubric}
 
-PROMPT BEING EVALUATED:
-${promptText}
+${promptSection}
 
 INPUT:
 ${JSON.stringify(input, null, 2)}
 
 VERSION A OUTPUT:
-${baseOutput}
+${outputA}
 
 VERSION B OUTPUT:
-${headOutput}
+${outputB}
 
 Compare the two outputs based on the rubric. Consider:
 - Correctness and accuracy
@@ -148722,6 +148732,17 @@ Respond in JSON format:
   "reasoning": "Brief explanation of your decision",
   "confidence": 0.0-1.0
 }`;
+}
+async function runPairwiseJudge(provider, rubric, prompts, input, baseOutput, headOutput, judgeModel = DEFAULT_JUDGE_MODEL) {
+  const { base: promptA, head: promptB } = normalizePrompts(prompts);
+  const judgePrompt = buildJudgePrompt(
+    rubric,
+    promptA,
+    promptB,
+    input,
+    baseOutput,
+    headOutput
+  );
   try {
     const response = await provider.call({
       model: judgeModel,
@@ -148741,11 +148762,15 @@ Respond in JSON format:
     return failedJudge(error.message || "Judge evaluation failed");
   }
 }
-async function runBidirectionalJudge(provider, rubric, promptText, input, baseOutput, headOutput, judgeModel = DEFAULT_JUDGE_MODEL) {
+function normalizePrompts(prompts) {
+  return typeof prompts === "string" ? { base: prompts, head: prompts } : prompts;
+}
+async function runBidirectionalJudge(provider, rubric, prompts, input, baseOutput, headOutput, judgeModel = DEFAULT_JUDGE_MODEL) {
+  const { base: basePrompt, head: headPrompt } = normalizePrompts(prompts);
   const judge1 = await runPairwiseJudge(
     provider,
     rubric,
-    promptText,
+    { base: basePrompt, head: headPrompt },
     input,
     baseOutput,
     headOutput,
@@ -148754,7 +148779,7 @@ async function runBidirectionalJudge(provider, rubric, promptText, input, baseOu
   const judge2 = await runPairwiseJudge(
     provider,
     rubric,
-    promptText,
+    { base: headPrompt, head: basePrompt },
     input,
     headOutput,
     baseOutput,
@@ -148803,30 +148828,38 @@ async function loadCalibrationLabels(filePath) {
     return [];
   }
 }
-function calculateJudgeAgreement(labels, judgeResults) {
-  if (labels.length === 0 || judgeResults.length === 0) {
-    return { agreementPercentage: 0, totalCases: 0 };
-  }
+var normalize = (text) => text.trim();
+function calculateJudgeAgreement(labels, judgedCases) {
   let agreements = 0;
   let comparisons = 0;
-  for (const result of judgeResults) {
-    const label = labels.find(
-      (l) => l.promptName === result.promptName && l.caseName === result.caseName
+  let inconclusive = 0;
+  for (const label of labels) {
+    const labeled = normalize(label.output);
+    if (!labeled) continue;
+    const match = judgedCases.find(
+      (c) => c.promptName === label.promptName && c.caseName === label.caseName && (normalize(c.headOutput) === labeled || normalize(c.baseOutput) === labeled)
     );
-    if (!label) continue;
-    comparisons++;
+    if (!match) continue;
+    if (match.judgePreferred === "tie") {
+      inconclusive++;
+      continue;
+    }
+    if (normalize(match.baseOutput) === normalize(match.headOutput)) {
+      inconclusive++;
+      continue;
+    }
+    const labeledSide = normalize(match.headOutput) === labeled ? "head" : "base";
+    const judgeSaysGood = match.judgePreferred === labeledSide;
     const humanSaysGood = label.label === "good";
-    const judgeSaysGood = result.isHead && result.judgePreferred === "head" || !result.isHead && result.judgePreferred === "base" || result.judgePreferred === "tie";
-    if (humanSaysGood === judgeSaysGood) {
+    comparisons++;
+    if (judgeSaysGood === humanSaysGood) {
       agreements++;
     }
   }
-  if (comparisons === 0) {
-    return { agreementPercentage: 0, totalCases: 0 };
-  }
   return {
-    agreementPercentage: agreements / comparisons * 100,
-    totalCases: comparisons
+    agreementPercentage: comparisons === 0 ? 0 : agreements / comparisons * 100,
+    totalCases: comparisons,
+    inconclusive
   };
 }
 var PromptGateEngine = class {
@@ -148834,13 +148867,15 @@ var PromptGateEngine = class {
   provider;
   cache;
   options;
+  cwd;
   constructor(options) {
     this.options = options;
+    this.cwd = options.cwd ?? process.cwd();
     this.provider = options.provider;
     this.cache = new ResponseCache();
   }
   async loadConfig() {
-    const configPath = path.join(this.options.configPath);
+    const configPath = this.resolvePath(this.options.configPath);
     const configContent = await fs2.readFile(configPath, "utf-8");
     const rawConfig = import_yaml.default.parse(configContent);
     this.config = PromptGateConfigSchema.parse(rawConfig);
@@ -148871,33 +148906,36 @@ var PromptGateEngine = class {
       (sum, r) => sum + r.totalCostBase + r.totalCostHead,
       0
     );
+    const { passRateThreshold, judgeRegressionThreshold } = this.config.scoring;
     const passed = results.every(
-      (r) => r.criticalFailures === 0 && r.passRateDelta >= -this.config.scoring.passRateThreshold
+      (r) => r.criticalFailures === 0 && r.passRateDelta >= -passRateThreshold && judgeRegressionRate(r) <= judgeRegressionThreshold
     );
     let calibrationAgreement;
     let calibrationSampleSize;
+    let calibrationInconclusive;
     try {
-      const labelsPath = path.join(path.dirname(this.options.configPath), "calibration-labels.yaml");
+      const labelsPath = path.join(
+        path.dirname(this.resolvePath(this.options.configPath)),
+        "calibration-labels.yaml"
+      );
       const labels = await loadCalibrationLabels(labelsPath);
       if (labels.length > 0) {
-        const judgeResults = [];
-        for (const promptResult of results) {
-          for (const caseResult of promptResult.caseResults) {
-            if (caseResult.judgeResult) {
-              judgeResults.push({
-                caseName: caseResult.caseName || "",
-                promptName: promptResult.promptName,
-                output: caseResult.headOutput,
-                judgePreferred: caseResult.judgeResult.preferredVersion,
-                isHead: true
-              });
-            }
-          }
-        }
-        const agreement = calculateJudgeAgreement(labels, judgeResults);
+        const judgedCases = results.flatMap(
+          (promptResult) => promptResult.caseResults.filter((c) => c.judgeResult && !c.judgeResult.error).map((c) => ({
+            promptName: promptResult.promptName,
+            caseName: c.caseName || "",
+            baseOutput: c.baseOutput,
+            headOutput: c.headOutput,
+            judgePreferred: c.judgeResult.preferredVersion
+          }))
+        );
+        const agreement = calculateJudgeAgreement(labels, judgedCases);
         if (agreement.totalCases > 0) {
           calibrationAgreement = agreement.agreementPercentage;
           calibrationSampleSize = agreement.totalCases;
+        }
+        if (agreement.inconclusive > 0) {
+          calibrationInconclusive = agreement.inconclusive;
         }
       }
     } catch {
@@ -148912,6 +148950,7 @@ var PromptGateEngine = class {
       totalCost,
       calibrationAgreement,
       calibrationSampleSize,
+      calibrationInconclusive,
       evaluationError
     };
   }
@@ -148963,8 +149002,13 @@ var PromptGateEngine = class {
     const passedCases = caseResults.filter(
       (c) => !c.baseContextFree.error && !c.headContextFree.error && c.baseAssertions.every((a) => a.passed) && c.headAssertions.every((a) => a.passed) && (!c.judgeResult || c.judgeResult.preferredVersion !== "base")
     ).length;
+    const isJudgeRegression = (c) => !!c.judgeResult && !c.judgeResult.error && c.judgeResult.preferredVersion === "base";
+    const judgedCases = caseResults.filter(
+      (c) => c.judgeResult && !c.judgeResult.error
+    ).length;
+    const judgeRegressions = caseResults.filter(isJudgeRegression).length;
     const criticalFailures = caseResults.filter(
-      (c) => c.critical && (c.headContextFree.error || c.headAssertions.some((a) => !a.passed))
+      (c) => c.critical && (c.headContextFree.error || c.headAssertions.some((a) => !a.passed) || isJudgeRegression(c))
     ).length;
     const flakyCount = caseResults.filter((c) => c.flaky).length;
     const basePassRate = caseResults.filter(
@@ -148992,6 +149036,8 @@ var PromptGateEngine = class {
       failedCases: caseResults.length - passedCases,
       criticalFailures,
       flakyCount,
+      judgedCases,
+      judgeRegressions,
       basePassRate,
       headPassRate,
       passRateDelta: headPassRate - basePassRate,
@@ -149006,21 +149052,20 @@ var PromptGateEngine = class {
     const runs = this.config.scoring.runs;
     const baseOutputs = [];
     const headOutputs = [];
+    const basePrompt = this.fillPrompt(basePromptText, testCase.inputs);
+    const headPrompt = this.fillPrompt(headPromptText, testCase.inputs);
     let baseResponse;
     let headResponse;
     for (let i = 0; i < runs; i++) {
-      const basePrompt = this.fillPrompt(basePromptText, testCase.inputs);
-      const headPrompt = this.fillPrompt(headPromptText, testCase.inputs);
-      baseResponse = await this.callLLM(
-        promptConfig,
-        basePrompt
-      );
-      headResponse = await this.callLLM(
-        promptConfig,
-        headPrompt
-      );
-      baseOutputs.push(baseResponse.content);
-      headOutputs.push(headResponse.content);
+      const skipCache = i > 0;
+      const baseRun = await this.callLLM(promptConfig, basePrompt, skipCache);
+      const headRun = await this.callLLM(promptConfig, headPrompt, skipCache);
+      if (i === 0) {
+        baseResponse = baseRun;
+        headResponse = headRun;
+      }
+      if (!baseRun.error) baseOutputs.push(baseRun.content);
+      if (!headRun.error) headOutputs.push(headRun.content);
     }
     const flaky = new Set(baseOutputs).size > 1 || new Set(headOutputs).size > 1;
     const baseContextFree = computeContextFreeScore(baseResponse);
@@ -149036,7 +149081,7 @@ var PromptGateEngine = class {
       judgeResult = await runBidirectionalJudge(
         this.provider,
         promptConfig.rubric,
-        headPromptText,
+        { base: basePromptText, head: headPromptText },
         testCase.inputs,
         baseResponse.content,
         headResponse.content,
@@ -149059,7 +149104,7 @@ var PromptGateEngine = class {
       providerError: baseResponse.error || headResponse.error
     };
   }
-  async callLLM(config, prompt) {
+  async callLLM(config, prompt, skipCache = false) {
     const hash = this.cache.hash(
       prompt,
       config.model,
@@ -149067,22 +149112,27 @@ var PromptGateEngine = class {
       config.temperature,
       config.maxTokens
     );
-    const cached = this.cache.get(hash);
-    if (cached) {
-      return cached;
+    if (!skipCache) {
+      const cached = this.cache.get(hash);
+      if (cached) {
+        return cached;
+      }
     }
     const response = await this.provider.call({
       model: config.model,
       prompt,
       systemPrompt: config.systemPrompt,
       temperature: config.temperature,
-      maxTokens: config.maxTokens
+      maxTokens: config.maxTokens,
+      skipCache: skipCache || void 0
     });
     if (response.error) {
       console.error(`LLM error (${config.model}): ${response.error}`);
       return response;
     }
-    this.cache.set(hash, response);
+    if (!skipCache) {
+      this.cache.set(hash, response);
+    }
     return response;
   }
   fillPrompt(template, inputs) {
@@ -149093,23 +149143,25 @@ var PromptGateEngine = class {
     }
     return result;
   }
+  resolvePath(filePath) {
+    return path.resolve(this.cwd, filePath);
+  }
   async loadPrompt(filePath) {
-    return fs2.readFile(filePath, "utf-8");
+    return fs2.readFile(this.resolvePath(filePath), "utf-8");
   }
   async loadPromptFromRef(promptPath, ref) {
-    const { execSync } = await import("child_process");
     try {
-      const output = execSync(`git show ${ref}:${promptPath}`, {
-        cwd: process.cwd(),
-        encoding: "utf-8"
+      return execFileSync("git", ["show", `${ref}:${promptPath}`], {
+        cwd: this.cwd,
+        encoding: "utf-8",
+        stdio: ["ignore", "pipe", "ignore"]
       });
-      return output;
-    } catch (error) {
+    } catch {
       return null;
     }
   }
   async loadTestSet(filePath) {
-    const content = await fs2.readFile(filePath, "utf-8");
+    const content = await fs2.readFile(this.resolvePath(filePath), "utf-8");
     const parsed = import_yaml.default.parse(content);
     return TestSetSchema.parse(parsed);
   }
@@ -149129,6 +149181,10 @@ function collectEvaluationError(results) {
     return void 0;
   }
   return cases.find((c) => c.providerError)?.providerError || "All test cases failed with LLM errors";
+}
+function judgeRegressionRate(result) {
+  if (!result.judgedCases) return 0;
+  return result.judgeRegressions / result.judgedCases;
 }
 var BaseProvider = class {
   estimateTokens(text) {
@@ -149378,7 +149434,8 @@ var ProxyProvider = class extends BaseProvider {
           prompt: params.prompt,
           systemPrompt: params.systemPrompt,
           temperature: params.temperature,
-          maxTokens: params.maxTokens
+          maxTokens: params.maxTokens,
+          skipCache: params.skipCache
         })
       });
       const latencyMs = Date.now() - startTime;
@@ -149462,6 +149519,11 @@ _Evaluated at ${new Date(report.timestamp).toLocaleString()}_
 \u26A0\uFE0F **${promptResult.criticalFailures} critical failure(s)**
 `;
     }
+    if (promptResult.judgeRegressions > 0) {
+      comment += `
+\u2696\uFE0F **Judge preferred base on ${promptResult.judgeRegressions} of ${promptResult.judgedCases} judged case(s)**
+`;
+    }
     if (promptResult.flakyCount > 0) {
       comment += `
 \u{1F3B2} **${promptResult.flakyCount} flaky case(s)** (non-deterministic outputs)
@@ -149505,6 +149567,11 @@ _Evaluated at ${new Date(report.timestamp).toLocaleString()}_
   if (report.calibrationAgreement !== void 0 && report.calibrationSampleSize !== void 0) {
     comment += `
 **Judge Calibration:** ${report.calibrationAgreement.toFixed(1)}% agreement (${report.calibrationSampleSize} labeled cases)
+`;
+  }
+  if (report.calibrationInconclusive) {
+    comment += `
+_${report.calibrationInconclusive} labeled case(s) left out of calibration: the judge called a tie._
 `;
   }
   comment += `
@@ -149585,9 +149652,9 @@ async function run() {
   }
 }
 async function getChangedFiles(baseRef, headRef) {
-  const { execSync } = await import("child_process");
+  const { execFileSync: execFileSync2 } = await import("child_process");
   try {
-    const output = execSync(`git diff --name-only ${baseRef} ${headRef}`, {
+    const output = execFileSync2("git", ["diff", "--name-only", baseRef, headRef], {
       cwd: process.env.GITHUB_WORKSPACE || process.cwd(),
       encoding: "utf-8"
     });
