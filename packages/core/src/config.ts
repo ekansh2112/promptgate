@@ -67,6 +67,8 @@ export const PromptGateConfigSchema = z.object({
     .object({
       runs: z.number().positive().default(1),
       passRateThreshold: z.number().min(0).max(1).default(0.1),
+      // Max share of judged cases where the judge prefers base (0.1 = 10%).
+      judgeRegressionThreshold: z.number().min(0).max(1).default(0.1),
       enableCache: z.boolean().default(true),
       judgeModel: z.string().default(DEFAULT_JUDGE_MODEL),
     })

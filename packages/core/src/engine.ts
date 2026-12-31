@@ -1,5 +1,6 @@
 import fs from 'fs/promises';
 import path from 'path';
+import { execFileSync } from 'child_process';
 import YAML from 'yaml';
 import type {
   PromptGateConfig,
@@ -31,6 +32,8 @@ export interface EngineOptions {
   changedFiles?: string[];
   modelOverride?: string;
   judgeModel?: string;
+  /** Directory that prompt, test set and git paths are relative to. Defaults to process.cwd(). */
+  cwd?: string;
 }
 
 export class PromptGateEngine {
@@ -38,15 +41,17 @@ export class PromptGateEngine {
   private provider: Provider;
   private cache: ResponseCache;
   private options: EngineOptions;
+  private cwd: string;
 
   constructor(options: EngineOptions) {
     this.options = options;
+    this.cwd = options.cwd ?? process.cwd();
     this.provider = options.provider;
     this.cache = new ResponseCache();
   }
 
   async loadConfig(): Promise<void> {
-    const configPath = path.join(this.options.configPath);
+    const configPath = this.resolvePath(this.options.configPath);
     const configContent = await fs.readFile(configPath, 'utf-8');
     const rawConfig = YAML.parse(configContent);
     this.config = PromptGateConfigSchema.parse(rawConfig);
@@ -85,47 +90,45 @@ export class PromptGateEngine {
       0
     );
 
+    const { passRateThreshold, judgeRegressionThreshold } = this.config.scoring;
     const passed = results.every(
       (r) =>
         r.criticalFailures === 0 &&
-        r.passRateDelta >= -this.config.scoring.passRateThreshold
+        r.passRateDelta >= -passRateThreshold &&
+        judgeRegressionRate(r) <= judgeRegressionThreshold
     );
 
     let calibrationAgreement: number | undefined;
     let calibrationSampleSize: number | undefined;
+    let calibrationInconclusive: number | undefined;
 
     try {
-      const labelsPath = path.join(path.dirname(this.options.configPath), 'calibration-labels.yaml');
+      const labelsPath = path.join(
+        path.dirname(this.resolvePath(this.options.configPath)),
+        'calibration-labels.yaml'
+      );
       const labels = await loadCalibrationLabels(labelsPath);
-      
+
       if (labels.length > 0) {
-        // Transform results into format expected by calculateJudgeAgreement
-        const judgeResults: Array<{
-          caseName: string;
-          promptName: string;
-          output: string;
-          judgePreferred: 'base' | 'head' | 'tie';
-          isHead: boolean;
-        }> = [];
+        const judgedCases = results.flatMap((promptResult) =>
+          promptResult.caseResults
+            .filter((c) => c.judgeResult && !c.judgeResult.error)
+            .map((c) => ({
+              promptName: promptResult.promptName,
+              caseName: c.caseName || '',
+              baseOutput: c.baseOutput,
+              headOutput: c.headOutput,
+              judgePreferred: c.judgeResult!.preferredVersion,
+            }))
+        );
 
-        for (const promptResult of results) {
-          for (const caseResult of promptResult.caseResults) {
-            if (caseResult.judgeResult) {
-              judgeResults.push({
-                caseName: caseResult.caseName || '',
-                promptName: promptResult.promptName,
-                output: caseResult.headOutput,
-                judgePreferred: caseResult.judgeResult.preferredVersion,
-                isHead: true,
-              });
-            }
-          }
-        }
-
-        const agreement = calculateJudgeAgreement(labels, judgeResults);
+        const agreement = calculateJudgeAgreement(labels, judgedCases);
         if (agreement.totalCases > 0) {
           calibrationAgreement = agreement.agreementPercentage;
           calibrationSampleSize = agreement.totalCases;
+        }
+        if (agreement.inconclusive > 0) {
+          calibrationInconclusive = agreement.inconclusive;
         }
       }
     } catch {
@@ -143,6 +146,7 @@ export class PromptGateEngine {
       totalCost,
       calibrationAgreement,
       calibrationSampleSize,
+      calibrationInconclusive,
       evaluationError,
     };
   }
@@ -214,11 +218,24 @@ export class PromptGateEngine {
         (!c.judgeResult || c.judgeResult.preferredVersion !== 'base')
     ).length;
 
+    // A case counts as a judge regression only when both judge orders agree
+    // that base is better (ties and judge errors don't count).
+    const isJudgeRegression = (c: CaseResult) =>
+      !!c.judgeResult &&
+      !c.judgeResult.error &&
+      c.judgeResult.preferredVersion === 'base';
+
+    const judgedCases = caseResults.filter(
+      (c) => c.judgeResult && !c.judgeResult.error
+    ).length;
+    const judgeRegressions = caseResults.filter(isJudgeRegression).length;
+
     const criticalFailures = caseResults.filter(
       (c) =>
         c.critical &&
         (c.headContextFree.error ||
-          c.headAssertions.some((a) => !a.passed))
+          c.headAssertions.some((a) => !a.passed) ||
+          isJudgeRegression(c))
     ).length;
 
     const flakyCount = caseResults.filter((c) => c.flaky).length;
@@ -262,6 +279,8 @@ export class PromptGateEngine {
       failedCases: caseResults.length - passedCases,
       criticalFailures,
       flakyCount,
+      judgedCases,
+      judgeRegressions,
       basePassRate,
       headPassRate,
       passRateDelta: headPassRate - basePassRate,
@@ -282,24 +301,26 @@ export class PromptGateEngine {
     const runs = this.config.scoring.runs;
     const baseOutputs: string[] = [];
     const headOutputs: string[] = [];
+    const basePrompt = this.fillPrompt(basePromptText, testCase.inputs);
+    const headPrompt = this.fillPrompt(headPromptText, testCase.inputs);
     let baseResponse!: LLMResponse;
     let headResponse!: LLMResponse;
 
     for (let i = 0; i < runs; i++) {
-      const basePrompt = this.fillPrompt(basePromptText, testCase.inputs);
-      const headPrompt = this.fillPrompt(headPromptText, testCase.inputs);
+      // Repeat runs must reach the model: a cached answer would make every
+      // run identical and hide flakiness.
+      const skipCache = i > 0;
+      const baseRun = await this.callLLM(promptConfig, basePrompt, skipCache);
+      const headRun = await this.callLLM(promptConfig, headPrompt, skipCache);
 
-      baseResponse = await this.callLLM(
-        promptConfig,
-        basePrompt
-      );
-      headResponse = await this.callLLM(
-        promptConfig,
-        headPrompt
-      );
+      // Score the first run; later runs only feed flakiness detection.
+      if (i === 0) {
+        baseResponse = baseRun;
+        headResponse = headRun;
+      }
 
-      baseOutputs.push(baseResponse.content);
-      headOutputs.push(headResponse.content);
+      if (!baseRun.error) baseOutputs.push(baseRun.content);
+      if (!headRun.error) headOutputs.push(headRun.content);
     }
 
     const flaky =
@@ -328,7 +349,7 @@ export class PromptGateEngine {
       judgeResult = await runBidirectionalJudge(
         this.provider,
         promptConfig.rubric,
-        headPromptText,
+        { base: basePromptText, head: headPromptText },
         testCase.inputs,
         baseResponse.content,
         headResponse.content,
@@ -355,7 +376,8 @@ export class PromptGateEngine {
 
   private async callLLM(
     config: PromptConfig,
-    prompt: string
+    prompt: string,
+    skipCache = false
   ): Promise<LLMResponse> {
     const hash = this.cache.hash(
       prompt,
@@ -365,9 +387,11 @@ export class PromptGateEngine {
       config.maxTokens
     );
 
-    const cached = this.cache.get(hash);
-    if (cached) {
-      return cached;
+    if (!skipCache) {
+      const cached = this.cache.get(hash);
+      if (cached) {
+        return cached;
+      }
     }
 
     const response = await this.provider.call({
@@ -376,6 +400,7 @@ export class PromptGateEngine {
       systemPrompt: config.systemPrompt,
       temperature: config.temperature,
       maxTokens: config.maxTokens,
+      skipCache: skipCache || undefined,
     });
 
     if (response.error) {
@@ -383,7 +408,9 @@ export class PromptGateEngine {
       return response;
     }
 
-    this.cache.set(hash, response);
+    if (!skipCache) {
+      this.cache.set(hash, response);
+    }
     return response;
   }
 
@@ -399,25 +426,29 @@ export class PromptGateEngine {
     return result;
   }
 
+  private resolvePath(filePath: string): string {
+    return path.resolve(this.cwd, filePath);
+  }
+
   private async loadPrompt(filePath: string): Promise<string> {
-    return fs.readFile(filePath, 'utf-8');
+    return fs.readFile(this.resolvePath(filePath), 'utf-8');
   }
 
   private async loadPromptFromRef(promptPath: string, ref: string): Promise<string | null> {
-    const { execSync } = await import('child_process');
     try {
-      const output = execSync(`git show ${ref}:${promptPath}`, {
-        cwd: process.cwd(),
+      // execFileSync passes ref and path as arguments, so neither is parsed by a shell.
+      return execFileSync('git', ['show', `${ref}:${promptPath}`], {
+        cwd: this.cwd,
         encoding: 'utf-8',
+        stdio: ['ignore', 'pipe', 'ignore'],
       });
-      return output;
-    } catch (error: any) {
+    } catch {
       return null;
     }
   }
 
   private async loadTestSet(filePath: string): Promise<TestSet> {
-    const content = await fs.readFile(filePath, 'utf-8');
+    const content = await fs.readFile(this.resolvePath(filePath), 'utf-8');
     const parsed = YAML.parse(content);
     return TestSetSchema.parse(parsed);
   }
@@ -446,4 +477,10 @@ export function collectEvaluationError(
     cases.find((c) => c.providerError)?.providerError ||
     'All test cases failed with LLM errors'
   );
+}
+
+/** Share of judged cases where both judge orders preferred base. */
+export function judgeRegressionRate(result: PromptResult): number {
+  if (!result.judgedCases) return 0;
+  return result.judgeRegressions / result.judgedCases;
 }

@@ -33,6 +33,7 @@ export class ProxyProvider extends BaseProvider {
           systemPrompt: params.systemPrompt,
           temperature: params.temperature,
           maxTokens: params.maxTokens,
+          skipCache: params.skipCache,
         }),
       });
 

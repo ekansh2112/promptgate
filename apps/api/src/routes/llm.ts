@@ -32,7 +32,7 @@ app.post('/v1/llm', async (c) => {
       throw error;
     }
 
-    const { model, prompt, systemPrompt, temperature, maxTokens } =
+    const { model, prompt, systemPrompt, temperature, maxTokens, skipCache } =
       await c.req.json();
 
     if (!validateModel(model)) {
@@ -56,15 +56,25 @@ app.post('/v1/llm', async (c) => {
       return c.json({ error: quotaCheck.reason }, 429);
     }
 
-    const hash = await hashRequest(model, prompt, systemPrompt);
-    const cached = await c.env.DB.prepare(
-      'SELECT response FROM cache WHERE hash = ?'
-    )
-      .bind(hash)
-      .first<{ response: string }>();
+    const hash = await hashRequest(
+      model,
+      prompt,
+      systemPrompt,
+      temperature,
+      maxTokens
+    );
 
-    if (cached) {
-      return c.json(JSON.parse(cached.response));
+    // Repeat runs for flakiness detection ask for a fresh answer.
+    if (!skipCache) {
+      const cached = await c.env.DB.prepare(
+        'SELECT response FROM cache WHERE hash = ?'
+      )
+        .bind(hash)
+        .first<{ response: string }>();
+
+      if (cached) {
+        return c.json(JSON.parse(cached.response));
+      }
     }
 
     const startTime = Date.now();
@@ -86,11 +96,13 @@ app.post('/v1/llm', async (c) => {
       error: response.error,
     };
 
-    await c.env.DB.prepare(
-      'INSERT INTO cache (hash, response) VALUES (?, ?)'
-    )
-      .bind(hash, JSON.stringify(result))
-      .run();
+    if (!skipCache && !response.error) {
+      await c.env.DB.prepare(
+        'INSERT OR REPLACE INTO cache (hash, response) VALUES (?, ?)'
+      )
+        .bind(hash, JSON.stringify(result))
+        .run();
+    }
 
     const tokens = estimateTokens(prompt) + estimateTokens(response.content);
     await incrementQuota(c.env, claims.repository, tokens);

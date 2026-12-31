@@ -34,6 +34,10 @@ export function formatPRComment(report: EvalReport): string {
       comment += `\n⚠️ **${promptResult.criticalFailures} critical failure(s)**\n`;
     }
 
+    if (promptResult.judgeRegressions > 0) {
+      comment += `\n⚖️ **Judge preferred base on ${promptResult.judgeRegressions} of ${promptResult.judgedCases} judged case(s)**\n`;
+    }
+
     if (promptResult.flakyCount > 0) {
       comment += `\n🎲 **${promptResult.flakyCount} flaky case(s)** (non-deterministic outputs)\n`;
     }
@@ -72,6 +76,10 @@ export function formatPRComment(report: EvalReport): string {
 
   if (report.calibrationAgreement !== undefined && report.calibrationSampleSize !== undefined) {
     comment += `\n**Judge Calibration:** ${report.calibrationAgreement.toFixed(1)}% agreement (${report.calibrationSampleSize} labeled cases)\n`;
+  }
+
+  if (report.calibrationInconclusive) {
+    comment += `\n_${report.calibrationInconclusive} labeled case(s) left out of calibration: the judge called a tie._\n`;
   }
 
   comment += `\n_Evaluated at ${new Date(report.timestamp).toLocaleString()}_\n`;
